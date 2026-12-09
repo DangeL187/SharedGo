@@ -996,6 +996,14 @@ func nextFreeFast(s *mspan) gclinkptr {
 func (c *mcache) nextFree(spc spanClass) (v gclinkptr, s *mspan, checkGCTrigger bool) {
 	s = c.alloc[spc]
 	checkGCTrigger = false
+
+	if FlushFreeLocal() {
+		println("FlushFreeLocal success!")
+		s.freeindex = 0
+		s.freeIndexForScan = 0
+		s.refillAllocCache(0)
+	}
+
 	freeIndex := s.nextFreeIndex()
 	if freeIndex == s.nelems {
 		// The span is full.

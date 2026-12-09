@@ -3386,6 +3386,8 @@ func execute(gp *g, inheritTime bool) {
 // Tries to steal from other P's, get g from local or global queue, poll network.
 // tryWakeP indicates that the returned goroutine is not normal (GC worker, trace
 // reader) so the caller should try to wake a P.
+//
+//go:norace
 func findRunnable() (gp *g, inheritTime, tryWakeP bool) {
 	mp := getg().m
 
@@ -3613,6 +3615,13 @@ top:
 		unlock(&sched.lock)
 		goto top
 	}
+
+	if pp.foreignFreeList != 0 || pp.centralFreeList != 0 {
+		unlock(&sched.lock)
+		flushFreeLocalOne(pp)
+		lock(&sched.lock)
+	}
+
 	if releasep() != pp {
 		throw("findRunnable: wrong p")
 	}
@@ -4132,11 +4141,18 @@ func injectglist(glist *gList) {
 
 // One round of scheduler: find a runnable goroutine and execute it.
 // Never returns.
+//
+//go:norace
 func schedule() {
 	mp := getg().m
 
 	if mp.locks != 0 {
 		throw("schedule: holding locks")
+	}
+
+	mpp := mp.p.ptr()
+	if mpp != nil && (mpp.foreignFreeList != 0 || mpp.centralFreeList != 0) {
+		flushFreeLocalOne(mpp)
 	}
 
 	if mp.lockedg != 0 {
@@ -6483,6 +6499,7 @@ const haveSysmon = GOARCH != "wasm"
 // Always runs without a P, so write barriers are not allowed.
 //
 //go:nowritebarrierrec
+//go:norace
 func sysmon() {
 	lock(&sched.lock)
 	sched.nmsys++
@@ -6599,6 +6616,21 @@ func sysmon() {
 		} else {
 			idle++
 		}
+
+		if idle > 0 {
+			for i := int32(0); i < gomaxprocs; i++ {
+				pp := allp[i]
+
+				if pp.status != _Pidle {
+					continue
+				}
+
+				if pp.foreignFreeList != 0 || pp.centralFreeList != 0 {
+					flushFreeOne(pp, nil)
+				}
+			}
+		}
+
 		// check if we need to force a GC
 		if t := (gcTrigger{kind: gcTriggerTime, now: now}); t.test() && forcegc.idle.Load() {
 			lock(&forcegc.lock)

@@ -5671,6 +5671,9 @@ pkg runtime, func Breakpoint()
 pkg runtime, func CPUProfile() []uint8
 pkg runtime, func Caller(int) (uintptr, string, int, bool)
 pkg runtime, func Callers(int, []uintptr) int
+pkg runtime, func FlushFree()
+pkg runtime, func FlushFreeLocal()
+pkg runtime, func Free(uintptr)
 pkg runtime, func FuncForPC(uintptr) *Func
 pkg runtime, func GC()
 pkg runtime, func GOMAXPROCS(int) int

@@ -195,6 +195,13 @@ havespan:
 	// s.allocCache.
 	s.allocCache >>= s.freeindex % 64
 
+	mp := getg().m.p.ptr()
+	if mp != nil {
+		s.setOwnerP(mp.id)
+	} else {
+		s.setInCentral()
+	}
+
 	return s
 }
 
@@ -206,6 +213,8 @@ func (c *mcentral) uncacheSpan(s *mspan) {
 	if s.allocCount == 0 {
 		throw("uncaching span but s.allocCount == 0")
 	}
+
+	s.setInCentral()
 
 	sg := mheap_.sweepgen
 	stale := s.sweepgen == sg+1

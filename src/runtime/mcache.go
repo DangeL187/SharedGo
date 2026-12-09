@@ -284,6 +284,7 @@ func (c *mcache) allocLarge(size uintptr, noscan bool) *mspan {
 	// since we're in the mark phase anyway.
 	s.limit = s.base() + size
 	s.initHeapBits()
+	s.setInCentral()
 	return s
 }
 

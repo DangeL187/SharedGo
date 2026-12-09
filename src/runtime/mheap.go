@@ -53,6 +53,8 @@ const (
 	// physical page aligned. This is a requirement for MAP_STACK on
 	// OpenBSD.
 	physPageAlignedStacks = GOOS == "openbsd"
+
+	spanInCentral uint16 = 0x8000
 )
 
 // Main malloc heap.
@@ -513,6 +515,8 @@ type mspan struct {
 	specials              *special      // linked list of special records sorted by offset.
 	userArenaChunkFree    addrRange     // interval for managing chunk allocation
 	largeType             *_type        // malloc header for large objects.
+
+	ownerP uint16 // ID of process(P), first bit is flag isInCentral, the rest 15 bit are ID TODO
 }
 
 func (s *mspan) base() uintptr {
@@ -526,6 +530,91 @@ func (s *mspan) layout() (size, n, total uintptr) {
 		n = total / size
 	}
 	return
+}
+
+// TODO docs
+//
+//go:nosplit
+func (s *mspan) getOwnerP() int32 {
+	return int32(s.ownerP &^ spanInCentral)
+}
+
+// TODO docs
+//
+//go:nosplit
+func (s *mspan) setOwnerP(pID int32) {
+	s.ownerP = uint16(pID) &^ spanInCentral
+}
+
+// TODO docs
+//
+//go:nosplit
+func (s *mspan) isInCentral() bool {
+	return (s.ownerP & spanInCentral) != 0
+}
+
+// TODO docs
+//
+//go:nosplit
+func (s *mspan) setInCentral() {
+	s.ownerP = spanInCentral
+}
+
+//go:nosplit
+func (s *mspan) isOwnedBy(pID int32) bool {
+	return s.getOwnerP() == pID
+}
+
+func (s *mspan) freeObject(ptr uintptr, isLocal bool) {
+	objIndex := (ptr - s.base()) / s.elemsize
+
+	if uint64(objIndex) >= uint64(s.nelems) {
+		return
+	}
+
+	if isLocal {
+		s.markFreeLocal(objIndex)
+	} else {
+		s.markFree(objIndex)
+	}
+}
+
+// markFree is for private usage only; TODO docs
+func (s *mspan) markFree(objIndex uintptr) {
+	if s.allocBits == nil {
+		return
+	}
+
+	bytePtr := s.allocBits.bytep(objIndex / 8)
+	mask := uint8(1 << (objIndex % 8))
+	atomic.And8(bytePtr, ^mask)
+	Xadd16(&s.allocCount, -1)
+
+	if objIndex >= uintptr(s.freeindex) && objIndex < uintptr(s.freeindex)+64 {
+		bitIndex := objIndex - uintptr(s.freeindex)
+		cacheMask := uint64(1) << (bitIndex & 63)
+		atomic.Or64(&s.allocCache, cacheMask)
+	}
+}
+
+// markFreeLocal is for private usage only; TODO docs
+//
+//go:norace
+//go:nosplit
+func (s *mspan) markFreeLocal(objIndex uintptr) {
+	if s.allocBits == nil {
+		return
+	}
+
+	bytePtr := s.allocBits.bytep(objIndex / 8)
+	mask := uint8(1 << (objIndex % 8))
+	*bytePtr &= ^mask
+	s.allocCount--
+
+	if objIndex >= uintptr(s.freeindex) && objIndex < uintptr(s.freeindex)+64 {
+		bitIndex := objIndex - uintptr(s.freeindex)
+		s.allocCache |= uint64(1) << (bitIndex & 63)
+	}
 }
 
 // recordspan adds a newly allocated span to h.allspans.
@@ -1016,6 +1105,16 @@ func (h *mheap) alloc(npages uintptr, spanclass spanClass) *mspan {
 		}
 		s = h.allocSpan(npages, spanAllocHeap, spanclass)
 	})
+
+	if s != nil {
+		mp := getg().m.p.ptr()
+		if mp != nil {
+			s.setOwnerP(mp.id)
+		} else {
+			s.setInCentral()
+		}
+	}
+
 	return s
 }
 
